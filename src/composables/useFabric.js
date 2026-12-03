@@ -115,12 +115,16 @@ export function useFabric() {
     selectionIsText: false,
     sideCounts: { front: 0, back: 0 },
     outOfBounds: false,
-    // Chosen print size per side ({ slug, label, w, h, anchor, price, back_price,
-    // … }, null when the product has none) and the active side's frame in cm.
+    // Per side: the design in cm ({ w, h }, null without one), the print size it
+    // falls in ({ slug, label, w, h, anchor, price, … } — the starting size when
+    // there is no design, null when the product has none) and which sizes it can
+    // be scaled to ({ mic: true, … }).
+    designCm: { front: null, back: null },
     printSizes: { front: null, back: null },
-    frameCm: null,
-    // The active side's frame can be moved and the customer hasn't yet.
-    moveFrameHint: false,
+    reachable: { front: {}, back: {} },
+    // The active side's printable zone in cm, and the garment size it is drawn for.
+    zoneCm: null,
+    garmentSize: '',
     zoomVisible: false,
     isMobile: isMobile(),
     status: '',
@@ -270,32 +274,33 @@ export function useFabric() {
           c.bringToFront(b);
         }
       }
-      updateBoundsWarning();
+      if (isUserObject(t)) {
+        designChanged(side);
+      }
     });
-    c.on('object:removed', () => {
+    c.on('object:removed', (e) => {
       updateSideCount(side);
-      updateBoundsWarning();
+      if (isUserObject(e && e.target)) {
+        designChanged(side);
+      }
     });
-    // Live warning while the customer drags/scales/rotates an object out of zone.
-    // Moving the design against the frame's edge pushes the frame along first.
-    c.on('object:moving', () => {
-      followDesign(side);
-      updateBoundsWarning();
+    // Live size, price and warning while the customer works on the design.
+    c.on('object:moving', (e) => {
+      snapToCenter(c, e && e.target);
+      designChanged(side);
     });
-    c.on('object:scaling', updateBoundsWarning);
-    c.on('object:rotating', updateBoundsWarning);
-    c.on('object:modified', () => {
-      followDesign(side);
-      updateBoundsWarning();
-    });
-    // Dragging an empty spot inside the frame moves the frame, design included.
-    c.on('mouse:down:before', (opt) => startFrameDrag(c, opt));
-    c.on('mouse:move', (opt) => dragFrame(c, opt));
-    c.on('mouse:up', endFrameDrag);
+    c.on('object:scaling', () => designChanged(side));
+    c.on('object:rotating', () => designChanged(side));
     // Corner-drag on a text object leaves scaleX/scaleY != 1, so the "Mărime"
     // control and the printed size would drift apart. Fold the scale back into
     // fontSize once the drag settles.
-    c.on('object:modified', (e) => bakeTextScale(e && e.target));
+    c.on('object:modified', (e) => {
+      bakeTextScale(e && e.target);
+      designChanged(side);
+    });
+    c.on('text:changed', () => designChanged(side));
+    c.on('after:render', () => drawCenterGuide(c));
+    c.on('mouse:up', () => clearCenterGuide(c));
 
     canvases[side] = c;
 
@@ -355,6 +360,7 @@ export function useFabric() {
       c.add(fImg);
       c.sendToBack(fImg);
 
+      detectDarkMockup(side, native);
       // Canvas dims are now final for this mockup — (re)draw the zone + re-clip.
       refreshPrintArea(side);
 
@@ -451,8 +457,7 @@ export function useFabric() {
       canvases[state.activeSide].requestRenderAll();
     }
     updateBoundsWarning();
-    state.frameCm = frameCmFor(state.activeSide);
-    updateMoveHint();
+    updateZoneCm();
     scheduleRefit();
   }
 
@@ -610,8 +615,6 @@ export function useFabric() {
           return;
         }
         e.preventDefault();
-        // The first finger may have grabbed the frame — a pinch is not a drag.
-        endFrameDrag();
         const startDist = dist(e.touches[0], e.touches[1]);
         if (!startDist) {
           return;
@@ -665,6 +668,7 @@ export function useFabric() {
           }
           o.setPositionByOrigin(g.center, 'center', 'center');
           o.setCoords();
+          designChanged(c.pdSide);
           c.requestRenderAll();
           return;
         }
@@ -771,13 +775,18 @@ export function useFabric() {
     if (!isTextObject(obj)) {
       return;
     }
+    // A longer text or another font grows both ways, so a centered text stays centered.
+    const center = obj.getCenterPoint();
     mutator(obj);
+    obj.setPositionByOrigin(center, 'center', 'center');
     obj.setCoords();
     // A new size or text changes the footprint just like a drag does.
-    followDesign(state.activeSide);
-    updateBoundsWarning();
+    designChanged(state.activeSide);
     c.requestRenderAll();
   }
+
+  // The customer picked a text colour; until then texts contrast with the garment.
+  let inkPicked = false;
 
   // Text setters used by TextControls (keep state.text in sync too).
   function setText(v) {
@@ -786,7 +795,11 @@ export function useFabric() {
   }
   function setFill(v) {
     state.text.fill = v;
-    applyToActiveText((o) => o.set('fill', v));
+    inkPicked = true;
+    applyToActiveText((o) => {
+      o.set('fill', v);
+      o.pdAutoInk = false;
+    });
   }
   // Lower bound stays at 1 (not FONT_MIN) so typing "1" on the way to "18" isn't
   // rewritten under the cursor; the upper bound is hard.
@@ -844,10 +857,15 @@ export function useFabric() {
   }
 
   // ==========================================================================
-  // Printable area (zonă imprimabilă delimitată): a dashed boundary drawn over
-  // the mockup, plus a clipPath on every user object so anything outside the
-  // zone is not printed. Defined in config as fractions (0..1) of the canvas, so
-  // it survives per-color mockup swaps and the MAX_INTERNAL_DIM downscale.
+  // Printable area: one dashed zone over the mockup, at real scale. The config
+  // gives it as fractions (0..1) of the mockup, measured on garment size M, and
+  // its width in cm. Every user object gets a clipPath, so nothing outside the
+  // zone is printed.
+  //
+  // The zone is as big as the largest print (28 × 40 cm). On a 3XL it covers
+  // less of the shirt than on an XS, because the print keeps its cm while the
+  // garment grows. The print size the customer pays for (Mic / Mediu / Mare) is
+  // the smallest one the design fits in.
   // ==========================================================================
 
   function printAreaFractionFor(side) {
@@ -871,6 +889,7 @@ export function useFabric() {
     return { x: cx, y: cy, w: Math.min(1 - cx, w), h: Math.min(1 - cy, h) };
   }
 
+  // The configured zone (garment size M) in canvas pixels.
   function zonePixelRect(side) {
     const f = printAreaFractionFor(side);
     const c = canvases[side];
@@ -882,29 +901,11 @@ export function useFabric() {
     return { left: f.x * W, top: f.y * H, width: f.w * W, height: f.h * H };
   }
 
-  // ---- print sizes: the frame shrinks to the print size the customer pays
-  // for, chosen per side (a small chest logo on the front, a large print on the
-  // back). The zone above is the largest print and `zone_width_cm` wide; a size
-  // gets w × h cm at that scale, capped by the zone (e.g. hoodie front, above
-  // the pocket). A frame smaller than the zone can be moved anywhere inside it.
-  const printSizeSlugs = { front: '', back: '' };
+  // Chosen garment size: `scale` = its chest width over size M's (1.3 for a 3XL).
+  let garment = { size: '', scale: 1 };
 
-  // Where the frame sits in the zone, per side, as a fraction of the room it
-  // can travel (0 = left/top edge, 1 = right/bottom edge); null = the size's
-  // anchor. A fraction rather than pixels, so it survives mockup swaps and a
-  // frame stays inside the next bigger size when the print size changes.
-  const framePos = { front: null, back: null };
-
-  function anchorPos(side, size) {
-    if (size.anchor === 'center') {
-      return { x: 0.5, y: 0.5 };
-    }
-    if (size.anchor === 'chest' && side === 'front') {
-      // Wearer's left chest is on the viewer's right.
-      return { x: 1, y: 0 };
-    }
-    return { x: 0.5, y: 0 };
-  }
+  // Print size the next design on a side starts at, until it has one.
+  const startSizes = { front: '', back: '' };
 
   function printSizesConfig() {
     const ps = config && config.product && config.product.print_sizes;
@@ -916,228 +917,225 @@ export function useFabric() {
     return ps && slug && ps.sizes[slug] ? { slug, ...ps.sizes[slug] } : null;
   }
 
+  function largestPrint() {
+    const all = Object.values(printSizesConfig().sizes);
+    return {
+      w: Math.max(...all.map((s) => Number(s.w))),
+      h: Math.max(...all.map((s) => Number(s.h))),
+    };
+  }
+
   function pxPerCm(side) {
     const zone = zonePixelRect(side);
     const ps = printSizesConfig();
-    return zone && ps ? zone.width / Number(ps.zone_width_cm) : 0;
+    return zone && ps ? zone.width / Number(ps.zone_width_cm) / garment.scale : 0;
   }
 
-  // The printable rectangle in canvas pixels: the print-size frame when one is
-  // chosen, else the whole zone.
+  // The printable rectangle for the chosen garment size, in canvas pixels.
   function printAreaPixelRect(side) {
     const zone = zonePixelRect(side);
-    const size = resolvePrintSize(printSizeSlugs[side]);
-    if (!zone || !size) {
+    if (!zone || !printSizesConfig()) {
       return zone;
     }
     const k = pxPerCm(side);
-    const width = Math.min(zone.width, Number(size.w) * k);
-    const height = Math.min(zone.height, Number(size.h) * k);
-    const pos = framePos[side] || anchorPos(side, size);
-    return {
-      left: zone.left + (zone.width - width) * pos.x,
-      top: zone.top + (zone.height - height) * pos.y,
-      width,
-      height,
-    };
-  }
-
-  function frameIsMovable(side) {
-    const zone = zonePixelRect(side);
-    if (!zone || !resolvePrintSize(printSizeSlugs[side])) {
-      return false;
-    }
-    const px = printAreaPixelRect(side);
-    return zone.width - px.width > 0.5 || zone.height - px.height > 0.5;
-  }
-
-  function updateMoveHint() {
-    const side = state.activeSide;
-    state.moveFrameHint = !framePos[side] && frameIsMovable(side);
-  }
-
-  /**
-   * Move the frame so its top-left corner lands on (left, top), kept inside
-   * the zone, and carry the guide and the clip paths along. Returns how far it
-   * actually moved.
-   */
-  function placeFrame(side, left, top) {
-    const zone = zonePixelRect(side);
-    const size = resolvePrintSize(printSizeSlugs[side]);
-    if (!zone || !size) {
-      return { dx: 0, dy: 0 };
-    }
-    const from = printAreaPixelRect(side);
-    const roomX = zone.width - from.width;
-    const roomY = zone.height - from.height;
-    const pos = framePos[side] || anchorPos(side, size);
-    const clamp01 = (n) => Math.max(0, Math.min(1, n));
-    framePos[side] = {
-      x: roomX > 0.5 ? clamp01((left - zone.left) / roomX) : pos.x,
-      y: roomY > 0.5 ? clamp01((top - zone.top) / roomY) : pos.y,
-    };
-    const to = printAreaPixelRect(side);
-    const dx = to.left - from.left;
-    const dy = to.top - from.top;
-    if (dx || dy) {
-      const b = boundaryOf(side);
-      if (b) {
-        b.set({ left: to.left, top: to.top });
-        b.setCoords();
-      }
-      clipUserObjectsForSide(side);
-    }
-    if (side === state.activeSide) {
-      updateMoveHint();
-    }
-    return { dx, dy };
+    const kM = k * garment.scale;
+    const max = largestPrint();
+    // A configured zone smaller than the largest print ends at something on the
+    // garment (the hoodie pocket), so it never grows past its edge.
+    const fit = (zonePx, cm) => (zonePx < (cm - 0.5) * kM ? Math.min(zonePx, cm * k) : cm * k);
+    const width = fit(zone.width, max.w);
+    const height = fit(zone.height, max.h);
+    return { left: zone.left + (zone.width - width) / 2, top: zone.top, width, height };
   }
 
   // Bounding box of the given objects in canvas pixels, or null when empty.
   function designBounds(objs) {
-    if (!objs.length) {
-      return null;
-    }
-    let l = Infinity;
-    let t = Infinity;
-    let r = -Infinity;
-    let b = -Infinity;
-    objs.forEach((o) => {
+    let box = null;
+    // Objects in a multi-selection have coordinates relative to it.
+    new Set(objs.map((o) => o.group || o)).forEach((o) => {
       o.setCoords();
       const br = o.getBoundingRect(true, true);
-      l = Math.min(l, br.left);
-      t = Math.min(t, br.top);
-      r = Math.max(r, br.left + br.width);
-      b = Math.max(b, br.top + br.height);
+      box = {
+        l: Math.min(box ? box.l : Infinity, br.left),
+        t: Math.min(box ? box.t : Infinity, br.top),
+        r: Math.max(box ? box.r : -Infinity, br.left + br.width),
+        b: Math.max(box ? box.b : -Infinity, br.top + br.height),
+      };
     });
-    return { l, t, r, b };
+    return box;
   }
 
-  // Dragging the design against the frame's edge pushes the frame along, as
-  // long as the whole design still fits in it — otherwise the frame stays and
-  // the red warning tells the customer.
-  function followDesign(side) {
+  function userObjects(side) {
     const c = canvases[side];
-    if (!c || !frameIsMovable(side)) {
-      return;
-    }
-    const box = designBounds(c.getObjects().filter(isUserObject));
+    return c ? c.getObjects().filter(isUserObject) : [];
+  }
+
+  // What actually gets printed: the design's box, cut at the zone's edges.
+  function printedRect(side) {
+    const box = designBounds(userObjects(side));
     const px = printAreaPixelRect(side);
-    const eps = 0.5;
-    if (!box || box.r - box.l > px.width + eps || box.b - box.t > px.height + eps) {
-      return;
-    }
-    let left = px.left;
-    let top = px.top;
-    if (box.l < left) {
-      left = box.l;
-    } else if (box.r > left + px.width) {
-      left = box.r - px.width;
-    }
-    if (box.t < top) {
-      top = box.t;
-    } else if (box.b > top + px.height) {
-      top = box.b - px.height;
-    }
-    if (left !== px.left || top !== px.top) {
-      placeFrame(side, left, top);
-    }
-  }
-
-  // ---- dragging the frame by an empty spot inside it (the mockup and the
-  // guide are not evented, so Fabric reports no target there).
-  let frameDrag = null;
-
-  function pointInFrame(side, p) {
-    const px = printAreaPixelRect(side);
-    return !!px && p.x >= px.left && p.x <= px.left + px.width && p.y >= px.top && p.y <= px.top + px.height;
-  }
-
-  function startFrameDrag(c, opt) {
-    const e = opt.e || {};
-    const p = opt.absolutePointer;
-    if (frameDrag || opt.target || !p || e.button > 0 || (e.touches && e.touches.length > 1)) {
-      return;
-    }
-    const side = c.pdSide;
-    if (!frameIsMovable(side) || !pointInFrame(side, p)) {
-      return;
-    }
-    const px = printAreaPixelRect(side);
-    frameDrag = { c, x: p.x, y: p.y, left: px.left, top: px.top, selection: c.selection };
-    // No rubber-band selection while the frame is being dragged.
-    c.selection = false;
-  }
-
-  function dragFrame(c, opt) {
-    const p = opt.absolutePointer;
-    if (!p) {
-      return;
-    }
-    if (!frameDrag) {
-      if (!opt.target && frameIsMovable(c.pdSide) && pointInFrame(c.pdSide, p)) {
-        c.setCursor('move');
-      }
-      return;
-    }
-    if (frameDrag.c !== c) {
-      return;
-    }
-    const moved = placeFrame(c.pdSide, frameDrag.left + p.x - frameDrag.x, frameDrag.top + p.y - frameDrag.y);
-    if (moved.dx || moved.dy) {
-      c.getObjects()
-        .filter(isUserObject)
-        .forEach((o) => {
-          o.set({ left: o.left + moved.dx, top: o.top + moved.dy });
-          o.setCoords();
-        });
-      c.requestRenderAll();
-    }
-    c.setCursor('move');
-  }
-
-  function endFrameDrag() {
-    if (!frameDrag) {
-      return;
-    }
-    frameDrag.c.selection = frameDrag.selection;
-    frameDrag = null;
-    updateBoundsWarning();
-  }
-
-  function frameCmFor(side) {
-    const px = printAreaPixelRect(side);
-    const k = pxPerCm(side);
-    if (!px || !k || !resolvePrintSize(printSizeSlugs[side])) {
+    if (!box || !px) {
       return null;
     }
-    const round = (n) => Math.round(n * 10) / 10;
-    return { w: round(px.width / k), h: round(px.height / k) };
+    const left = Math.max(box.l, px.left);
+    const top = Math.max(box.t, px.top);
+    const width = Math.min(box.r, px.left + px.width) - left;
+    const height = Math.min(box.b, px.top + px.height) - top;
+    return width > 0 && height > 0 ? { left, top, width, height } : null;
+  }
+
+  const roundCm = (n) => Math.round(n * 10) / 10;
+
+  /**
+   * The smallest print size a design of w × h cm fits in, upright or turned on
+   * its side. Mirrors Design_Storage::print_size_for() — keep them in step.
+   */
+  function printSizeFor(w, h) {
+    const keys = Object.keys(printSizesConfig().sizes);
+    const fits = (s) => (w <= s.w && h <= s.h) || (w <= s.h && h <= s.w);
+    return keys.find((k) => fits(printSizesConfig().sizes[k])) || keys[keys.length - 1];
+  }
+
+  // How much to scale a design (px box) so it fills a print size within the zone.
+  function scaleToSize(side, size, box) {
+    const px = printAreaPixelRect(side);
+    const k = pxPerCm(side);
+    const w = box.r - box.l;
+    const h = box.b - box.t;
+    const fill = (cmW, cmH) => Math.min(Math.min(px.width, cmW * k) / w, Math.min(px.height, cmH * k) / h);
+    return Math.max(fill(size.w, size.h), fill(size.h, size.w));
+  }
+
+  // Refresh what the UI shows about a side: the design in cm, its print size and
+  // which of the sizes it can be scaled to.
+  function updateDesign(side) {
+    const ps = printSizesConfig();
+    if (!ps || !canvases[side]) {
+      return;
+    }
+    const k = pxPerCm(side);
+    const rect = printedRect(side);
+    const box = designBounds(userObjects(side));
+    const cm = rect && k ? { w: roundCm(rect.width / k), h: roundCm(rect.height / k) } : null;
+    state.designCm[side] = cm;
+    state.printSizes[side] = resolvePrintSize(cm ? printSizeFor(cm.w, cm.h) : startSizes[side]);
+    const reachable = {};
+    Object.keys(ps.sizes).forEach((slug) => {
+      if (!box) {
+        reachable[slug] = true;
+        return;
+      }
+      const s = scaleToSize(side, ps.sizes[slug], box) / k;
+      reachable[slug] = printSizeFor(roundCm((box.r - box.l) * s), roundCm((box.b - box.t) * s)) === slug;
+    });
+    state.reachable[side] = reachable;
+  }
+
+  function updateZoneCm() {
+    const side = state.activeSide;
+    const px = printAreaPixelRect(side);
+    const k = pxPerCm(side);
+    state.zoneCm = px && k ? { w: roundCm(px.width / k), h: roundCm(px.height / k) } : null;
+  }
+
+  /** Scale a side's design by `k`, moving its box's top-left corner to (left, top). */
+  function transformDesign(side, box, k, left, top) {
+    userObjects(side).forEach((o) => {
+      const center = o.getCenterPoint();
+      const scale = (o.scaleX || 1) * k;
+      if (isTextObject(o)) {
+        // Not rounded: a rounded font size would move the design by a few mm.
+        const size = Math.max(1, Math.min(FONT_MAX, (o.fontSize || 48) * scale));
+        o.set({ fontSize: size, scaleX: 1, scaleY: 1 });
+        if (o.type === 'textbox' && o.width) {
+          o.set('width', o.width * scale);
+        }
+      } else {
+        o.set({ scaleX: scale, scaleY: (o.scaleY || 1) * k });
+      }
+      o.setPositionByOrigin(new fabric.Point(left + (center.x - box.l) * k, top + (center.y - box.t) * k), 'center', 'center');
+      o.setCoords();
+    });
+  }
+
+  // Scale the design and keep it centered where it was, inside the zone.
+  function scaleDesign(side, k) {
+    const c = canvases[side];
+    const px = printAreaPixelRect(side);
+    const active = c.getActiveObject();
+    if (active && active.type === 'activeSelection') {
+      c.discardActiveObject();
+    }
+    const box = designBounds(userObjects(side));
+    if (!box || !px) {
+      return;
+    }
+    const w = (box.r - box.l) * k;
+    const h = (box.b - box.t) * k;
+    const inside = (n, from, room) => from + Math.max(0, Math.min(room, n - from));
+    transformDesign(
+      side,
+      box,
+      k,
+      inside((box.l + box.r - w) / 2, px.left, px.width - w),
+      inside((box.t + box.b - h) / 2, px.top, px.height - h)
+    );
+    syncTextControls(c.getActiveObject());
+    updateDesign(side);
+    updateBoundsWarning();
+    c.requestRenderAll();
   }
 
   /**
-   * Switch one side's frame to another print size. The new frame goes where
-   * the design already is; a design too big for it is scaled down and centered
-   * in it, so the customer never pays for a size smaller than what they see.
+   * Mic / Mediu / Mare: scale the side's design to that print size. Without a
+   * design, the next one starts at it.
    */
   function setPrintSize(side, slug) {
-    if (SIDES.indexOf(side) === -1) {
+    const size = resolvePrintSize(slug);
+    if (!size || !canvases[side]) {
       return;
     }
-    const next = slug || '';
-    if (next === printSizeSlugs[side] && (state.printSizes[side] || !next)) {
+    startSizes[side] = slug;
+    const box = designBounds(userObjects(side));
+    if (box) {
+      scaleDesign(side, scaleToSize(side, size, box));
+    } else {
+      updateDesign(side);
+    }
+  }
+
+  /**
+   * The customer chose another garment size. The design keeps its cm, so on the
+   * mockup it gets smaller or bigger, around the top center of the zone.
+   */
+  function setGarment(next) {
+    const to = { size: (next && next.size) || '', scale: Number(next && next.scale) || 1 };
+    state.garmentSize = to.size;
+    if (to.scale === garment.scale) {
+      garment = to;
       return;
     }
-    printSizeSlugs[side] = next;
-    state.printSizes[side] = resolvePrintSize(next);
-    if (!canvases[side]) {
-      return;
-    }
-    refreshPrintArea(side);
-    followDesign(side);
-    if (fitObjectsToFrame(side)) {
-      say((config.i18n || {}).fittedToFrame || '');
-    }
+    const k = garment.scale / to.scale;
+    const before = { front: printAreaPixelRect('front'), back: printAreaPixelRect('back') };
+    garment = to;
+    SIDES.forEach((side) => {
+      const c = canvases[side];
+      const from = before[side];
+      if (!c) {
+        return;
+      }
+      if (from && printSizesConfig() && userObjects(side).length) {
+        c.discardActiveObject();
+        const box = designBounds(userObjects(side));
+        const px = printAreaPixelRect(side);
+        const cx = from.left + from.width / 2;
+        transformDesign(side, box, k, cx + (box.l - cx) * k, px.top + (box.t - from.top) * k);
+        const after = designBounds(userObjects(side));
+        // Only a design taller than the room above the pocket has to shrink.
+        scaleDesign(side, Math.min(1, px.width / (after.r - after.l), px.height / (after.b - after.t)));
+      }
+      refreshPrintArea(side);
+    });
   }
 
   // The sizes a fresh editor starts at: the product's per-side defaults.
@@ -1151,48 +1149,86 @@ export function useFabric() {
     };
   }
 
-  // Pull the design inside the frame, scaling it down if needed. Returns
-  // whether it had to be scaled down.
-  function fitObjectsToFrame(side) {
-    const c = canvases[side];
-    const px = printAreaPixelRect(side);
-    if (!c || !px) {
-      return false;
+  // ---- dragging near the middle of the zone snaps to it, with a guide line.
+  let centerGuide = null;
+
+  function snapToCenter(c, obj) {
+    const px = printAreaPixelRect(c.pdSide);
+    centerGuide = null;
+    if (!px || !obj) {
+      return;
     }
-    const objs = c.getObjects().filter(isUserObject);
-    const box = designBounds(objs);
-    if (!box) {
-      return false;
+    const x = px.left + px.width / 2;
+    const p = obj.getCenterPoint();
+    if (Math.abs(p.x - x) < px.width * 0.025) {
+      obj.setPositionByOrigin(new fabric.Point(x, p.y), 'center', 'center');
+      centerGuide = { c, x, top: px.top, bottom: px.top + px.height };
     }
-    const { l, t, r, b } = box;
-    const eps = 0.5;
-    if (l >= px.left - eps && t >= px.top - eps && r <= px.left + px.width + eps && b <= px.top + px.height + eps) {
-      return false;
+  }
+
+  function drawCenterGuide(c) {
+    if (!centerGuide || centerGuide.c !== c) {
+      return;
     }
-    const k = Math.min(1, px.width / (r - l), px.height / (b - t));
-    const left = px.left + (px.width - (r - l) * k) / 2;
-    const top = px.top + (px.height - (b - t) * k) / 2;
-    objs.forEach((o) => {
-      const center = o.getCenterPoint();
-      if (isTextObject(o)) {
-        const sx = o.scaleX || 1;
-        o.set({ fontSize: clampFont((o.fontSize || 48) * sx * k), scaleX: 1, scaleY: 1 });
-        if (o.type === 'textbox' && o.width) {
-          o.set('width', o.width * sx * k);
-        }
-      } else {
-        o.set({ scaleX: (o.scaleX || 1) * k, scaleY: (o.scaleY || 1) * k });
+    const ctx = c.contextContainer;
+    const v = c.viewportTransform;
+    ctx.save();
+    ctx.transform(v[0], v[1], v[2], v[3], v[4], v[5]);
+    ctx.strokeStyle = guideColor(c.pdSide);
+    ctx.lineWidth = Math.max(1, c.getWidth() / 800);
+    ctx.beginPath();
+    ctx.moveTo(centerGuide.x, centerGuide.top);
+    ctx.lineTo(centerGuide.x, centerGuide.bottom);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function clearCenterGuide(c) {
+    if (centerGuide) {
+      centerGuide = null;
+      c.requestRenderAll();
+    }
+  }
+
+  // ---- is the garment dark under the print? Decides the guide's colour and the
+  // colour a new text starts with.
+  const darkMockup = { front: false, back: false };
+
+  function detectDarkMockup(side, img) {
+    const f = printAreaFractionFor(side) || { x: 0.4, y: 0.4, w: 0.2, h: 0.2 };
+    try {
+      const probe = document.createElement('canvas');
+      probe.width = probe.height = 8;
+      const ctx = probe.getContext('2d');
+      const { naturalWidth: w, naturalHeight: h } = img;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, 8, 8);
+      ctx.drawImage(img, f.x * w, f.y * h, f.w * w, f.h * h, 0, 0, 8, 8);
+      const d = ctx.getImageData(0, 0, 8, 8).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
       }
-      o.setPositionByOrigin(new fabric.Point(left + (center.x - l) * k, top + (center.y - t) * k), 'center', 'center');
-      o.setCoords();
-    });
-    c.requestRenderAll();
-    if (side === state.activeSide) {
-      updateBoundsWarning();
-      // Keep the "Mărime" control in step with a selected text we just shrank.
-      syncTextControls(c.getActiveObject());
+      darkMockup[side] = sum / 64 < 128;
+    } catch (e) {
+      darkMockup[side] = false; // cross-origin mockup
     }
-    return k < 1;
+    // Texts still in the automatic colour follow the garment.
+    userObjects(side).forEach((o) => {
+      if (o.pdAutoInk) {
+        o.set('fill', autoInk(side));
+      }
+    });
+    if (canvases[side]) {
+      syncTextControls(canvases[side].getActiveObject());
+    }
+  }
+
+  function autoInk(side) {
+    return darkMockup[side] ? '#ffffff' : '#111111';
+  }
+  function guideColor(side) {
+    return darkMockup[side] ? '#8ab8ff' : '#1a73e8';
   }
 
   function boundaryOf(side) {
@@ -1227,15 +1263,8 @@ export function useFabric() {
   // product has no zone). Updates geometry in place on a mockup swap so existing
   // objects re-clip to the new canvas dimensions.
   function clipUserObjectsForSide(side) {
-    const c = canvases[side];
-    if (!c) {
-      return;
-    }
     const px = printAreaPixelRect(side);
-    c.getObjects().forEach((o) => {
-      if (!isUserObject(o)) {
-        return;
-      }
+    userObjects(side).forEach((o) => {
       if (!px) {
         if (o.clipPath && o.clipPath.pdClip) {
           o.clipPath = null;
@@ -1244,6 +1273,7 @@ export function useFabric() {
       }
       if (o.clipPath && o.clipPath.pdClip) {
         o.clipPath.set({ left: px.left, top: px.top, width: px.width, height: px.height });
+        o.dirty = true;
       } else {
         o.clipPath = makeClipRect(side);
       }
@@ -1260,15 +1290,15 @@ export function useFabric() {
     c.getObjects().filter((o) => o.pdPrintArea).forEach((o) => c.remove(o));
     const px = printAreaPixelRect(side);
     if (px) {
-      const line = Math.max(1, Math.round(Math.min(px.width, px.height) * 0.008));
+      const line = Math.max(1, Math.round(c.getWidth() * 0.0022));
       const rect = new fabric.Rect({
-        left: px.left,
-        top: px.top,
+        left: px.left - line / 2,
+        top: px.top - line / 2,
         width: px.width,
         height: px.height,
         fill: 'rgba(0,0,0,0)',
-        stroke: '#1a73e8',
-        strokeDashArray: [line * 2, Math.max(1, Math.round(line * 1.5))],
+        stroke: guideColor(side),
+        strokeDashArray: [line * 4, line * 3],
         strokeWidth: line,
         strokeUniform: true,
         selectable: false,
@@ -1283,28 +1313,27 @@ export function useFabric() {
     }
     clipUserObjectsForSide(side);
     c.requestRenderAll();
+    updateDesign(side);
     if (side === state.activeSide) {
       updateBoundsWarning();
-      state.frameCm = frameCmFor(side);
-      updateMoveHint();
+      updateZoneCm();
     }
   }
 
   // Does the object stick out of the printable rectangle (in absolute canvas
   // coords)? Used to warn the customer that part of the design won't be printed.
   function objectExceedsZone(o, px) {
-    const br = o.getBoundingRect(true, true);
+    const box = designBounds([o]);
     const eps = 0.5;
     return (
-      br.left < px.left - eps ||
-      br.top < px.top - eps ||
-      br.left + br.width > px.left + px.width + eps ||
-      br.top + br.height > px.top + px.height + eps
+      box.l < px.left - eps ||
+      box.t < px.top - eps ||
+      box.r > px.left + px.width + eps ||
+      box.b > px.top + px.height + eps
     );
   }
 
   const OOB_COLOR = '#e53935';
-  const IN_COLOR = '#1a73e8';
 
   // Re-evaluate every user object on the active side: highlight the ones that
   // spill outside the zone in red and toggle the reactive warning flag.
@@ -1318,12 +1347,9 @@ export function useFabric() {
     }
     let any = false;
     let changed = false;
-    c.getObjects().forEach((o) => {
-      if (!isUserObject(o)) {
-        return;
-      }
+    userObjects(side).forEach((o) => {
       const out = objectExceedsZone(o, px);
-      const color = out ? OOB_COLOR : IN_COLOR;
+      const color = out ? OOB_COLOR : guideColor(side);
       if (o.borderColor !== color) {
         o.set({ borderColor: color, cornerColor: color, cornerStrokeColor: color });
         changed = true;
@@ -1338,23 +1364,61 @@ export function useFabric() {
     }
   }
 
-  function defaultSpawnArea() {
-    // Spawn new objects inside the printable zone when the product defines one.
-    const px = printAreaPixelRect(state.activeSide);
-    if (px) {
-      return {
-        x: Math.round(px.left),
-        y: Math.round(px.top),
-        width: Math.round(px.width),
-        height: Math.round(px.height),
-      };
+  // The design changed size or place: refresh its cm, its print size and the warning.
+  function designChanged(side) {
+    updateDesign(side);
+    updateBoundsWarning();
+  }
+
+  // Where a new object goes (canvas pixels): the starting print size, in the
+  // zone — or the same 60% of the canvas as always when there is no zone.
+  function spawnBox(side) {
+    const px = printAreaPixelRect(side);
+    const size = resolvePrintSize(startSizes[side]);
+    if (px && size) {
+      const k = pxPerCm(side);
+      const width = Math.min(px.width, size.w * k);
+      const height = Math.min(px.height, size.h * k);
+      const box = designBounds(userObjects(side));
+      // Next to a bigger design, a 10 cm object would look lost.
+      const grow = box ? Math.max(1, ((box.r - box.l) * 0.7) / width) : 1;
+      return { width: Math.min(px.width, width * grow), height: Math.min(px.height, height * grow), zone: px, size, k };
     }
-    const c = activeCanvas();
-    const canvasW = c ? c.getWidth() : 600;
-    const canvasH = c ? c.getHeight() : 700;
-    const w = Math.round(canvasW * 0.6);
-    const h = Math.round(canvasH * 0.6);
-    return { x: Math.round((canvasW - w) / 2), y: Math.round((canvasH - h) / 2), width: w, height: h };
+    const c = canvases[side];
+    const zone = px || {
+      left: c.getWidth() * 0.2,
+      top: c.getHeight() * 0.2,
+      width: c.getWidth() * 0.6,
+      height: c.getHeight() * 0.6,
+    };
+    return { width: zone.width * 0.8, height: zone.height * 0.8, zone, size: null, k: 0 };
+  }
+
+  // Put a new object (already sized) in the zone: under the design that is
+  // already there if it fits, else where the print size starts.
+  function placeNewObject(side, obj, spawn) {
+    const { zone, size, k } = spawn;
+    const w = obj.getScaledWidth();
+    const h = obj.getScaledHeight();
+    const box = designBounds(userObjects(side));
+    const gap = zone.width * 0.02;
+    let left = zone.left + (zone.width - w) / 2;
+    let top;
+    if (box && box.b + gap + h <= zone.top + zone.height) {
+      left = Math.max(zone.left, Math.min(zone.left + zone.width - w, (box.l + box.r - w) / 2));
+      top = box.b + gap;
+    } else if (size && size.anchor === 'center') {
+      top = zone.top + (zone.height - h) / 2;
+    } else {
+      // A few cm under the collar; a print as tall as the zone starts at its top.
+      top = zone.top + Math.min((zone.height - h) / 2, 4 * k);
+      if (size && size.anchor === 'chest' && side === 'front') {
+        // Wearer's left chest is on the viewer's right.
+        left = zone.left + zone.width - w;
+      }
+    }
+    obj.set({ left, top, originX: 'left', originY: 'top' });
+    obj.setCoords();
   }
 
   // ==========================================================================
@@ -1368,14 +1432,12 @@ export function useFabric() {
       return;
     }
     try {
-      const a = defaultSpawnArea();
-      const sizeFromCtrl = parseInt(state.text.fontSize, 10);
-      const fontSize = sizeFromCtrl >= 8 ? sizeFromCtrl : Math.max(24, Math.round(a.height * 0.25));
+      const side = state.activeSide;
+      const spawn = spawnBox(side);
+      const fontSize = parseInt(state.text.fontSize, 10) || 48;
       const t = new fabric.IText(config.i18n.placeholder || 'Textul tău aici', {
-        left: a.x + 10,
-        top: a.y + 10,
         fontSize: fontSize,
-        fill: state.text.fill || '#111111',
+        fill: inkPicked ? state.text.fill : autoInk(side),
         fontFamily: state.text.fontFamily || 'Arial',
         textAlign: state.text.textAlign || 'left',
         fontWeight: state.text.bold ? 'bold' : 'normal',
@@ -1388,13 +1450,14 @@ export function useFabric() {
       // Only corner handles: middle handles scale non-uniformly, which fontSize
       // (a single scalar) cannot represent once we bake the scale in.
       t.setControlsVisibility({ mt: false, mb: false, ml: false, mr: false });
-      // A small print frame (e.g. 10 × 10 cm) is narrower than the default
-      // text: shrink it to fit and center it, so it starts inside the frame.
-      const maxW = a.width * 0.9;
-      if (t.width > maxW) {
-        t.set('fontSize', Math.max(FONT_MIN, Math.floor((fontSize * maxW) / t.width)));
+      t.pdAutoInk = !inkPicked;
+      // The first text fills the print size the design starts at (10 cm wide on
+      // the front); the next ones keep the size of the last, if they fit.
+      const fit = Math.max(FONT_MIN, Math.floor((fontSize * spawn.width * 0.9) / t.width));
+      if (fit < fontSize || (spawn.size && !userObjects(side).length)) {
+        t.set('fontSize', fit);
       }
-      t.set({ left: a.x + Math.max(0, (a.width - t.width) / 2), top: a.y + Math.min(10, a.height * 0.05) });
+      placeNewObject(side, t, spawn);
       c.add(t);
       c.setActiveObject(t);
       c.requestRenderAll();
@@ -1453,18 +1516,11 @@ export function useFabric() {
     }
     native.onload = function () {
       try {
-        const a = defaultSpawnArea();
-        const maxW = a.width * 0.8;
-        const maxH = a.height * 0.8;
-        const scale = Math.min(maxW / native.naturalWidth, maxH / native.naturalHeight, 1);
-        const fImg = new fabric.Image(native, {
-          left: a.x + 10,
-          top: a.y + 10,
-          originX: 'left',
-          originY: 'top',
-          scaleX: scale,
-          scaleY: scale,
-        });
+        const side = c.pdSide;
+        const spawn = spawnBox(side);
+        const scale = Math.min(spawn.width / native.naturalWidth, spawn.height / native.naturalHeight);
+        const fImg = new fabric.Image(native, { scaleX: scale, scaleY: scale });
+        placeNewObject(side, fImg, spawn);
         c.add(fImg);
         c.setActiveObject(fImg);
         c.requestRenderAll();
@@ -1485,9 +1541,9 @@ export function useFabric() {
   // Serialize (both sides)
   // ==========================================================================
 
-  // The frame of each designed side (fractions of the mockup and cm) and its
-  // print size, stored with the design so production knows where and how big
-  // to print, and so the server can price it.
+  // Where each designed side is printed (fractions of the mockup), how big in cm
+  // and its print size, stored with the design so production knows where and how
+  // big to print, and so the server can price it.
   function printDetails(design) {
     if (!printSizesConfig()) {
       return null;
@@ -1495,9 +1551,9 @@ export function useFabric() {
     const frames = {};
     SIDES.forEach((side) => {
       const c = canvases[side];
-      const px = printAreaPixelRect(side);
-      const cm = frameCmFor(side);
-      if (!design[side] || !c || !px || !cm || !state.printSizes[side]) {
+      const px = printedRect(side);
+      const cm = state.designCm[side];
+      if (!design[side] || !c || !px || !cm) {
         return;
       }
       const W = c.getWidth();
@@ -1635,19 +1691,15 @@ export function useFabric() {
     state.status = '';
     state.isMobile = isMobile();
 
-    // Start at the sizes the caller passes (sizes picked before a remount),
-    // else at the product's defaults.
-    const startSizes = { ...defaultPrintSizes(), ...((config.product && config.product.print_size_by_side) || {}) };
+    Object.assign(startSizes, defaultPrintSizes());
     SIDES.forEach((side) => {
-      const size = resolvePrintSize(startSizes[side]) ? startSizes[side] : defaultPrintSizes()[side];
-      printSizeSlugs[side] = size || '';
-      state.printSizes[side] = resolvePrintSize(printSizeSlugs[side]);
+      state.designCm[side] = null;
+      state.reachable[side] = {};
+      state.printSizes[side] = resolvePrintSize(startSizes[side]);
     });
-    state.frameCm = null;
-    state.moveFrameHint = false;
-    framePos.front = null;
-    framePos.back = null;
-    frameDrag = null;
+    state.zoneCm = null;
+    centerGuide = null;
+    inkPicked = false;
 
     lastInnerW = 0;
     lastInnerH = 0;
@@ -1707,8 +1759,7 @@ export function useFabric() {
     setActiveSide,
     swapMockups,
     setPrintSize,
-    hasPrintSizes: () => !!printSizesConfig(),
-    printSizesConfig,
+    setGarment,
     addText,
     addUploadedImage,
     deleteSelected,

@@ -26,6 +26,8 @@ export const useEditorStore = defineStore('pd-editor', {
     // The mockup the current variation selection should show. Null until a
     // variation is picked; applied on editor boot and live while open.
     currentMockups: { front: null, back: null },
+    // The garment size of that variation: { size: '3XL', scale: 1.3 }, or null.
+    currentGarment: null,
     saved: emptySaved(),
   }),
   getters: {
@@ -56,6 +58,14 @@ export const useEditorStore = defineStore('pd-editor', {
       this.currentMockups = { front: frontUrl || null, back: backUrl || null };
       if (this.fabricApi) {
         this.fabricApi.swapMockups(frontUrl, backUrl);
+      }
+    },
+
+    /** The chosen garment size: the editor redraws the print zone at its scale. */
+    setGarment(garment) {
+      this.currentGarment = garment || null;
+      if (this.fabricApi) {
+        this.fabricApi.setGarment(garment);
       }
     },
 

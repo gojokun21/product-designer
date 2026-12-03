@@ -12,6 +12,7 @@
 namespace ProductDesigner\Api;
 
 use ProductDesigner\Core\Design_Storage;
+use ProductDesigner\Core\Garment_Sizes;
 use ProductDesigner\Core\I18n_Polylang;
 use ProductDesigner\Core\Templates;
 use ProductDesigner\Core\Validator;
@@ -218,9 +219,9 @@ final class Rest_Constructor {
                 'variation_id'      => $variation_id,
                 'mockup_front_url'  => $config['mockup_front_url'],
                 'mockup_back_url'   => $config['mockup_back_url'],
+                'garment'           => Garment_Sizes::for_variation( $config['garment_type'], $variation_id ),
                 'color_options'     => $this->storage->get_color_options( $product_id ),
                 'print_area'        => [ 'front' => $config['print_area']['front'] ?? null, 'back' => $config['print_area']['back'] ?? null ],
-                // Per-side print sizes are picked in the editor; it starts at `default`.
                 'print_sizes'       => $this->storage->print_sizes_for_editor( $product_id ),
                 'mockup_url'        => $config['mockup_front_url'], // legacy alias
                 'name'              => $product instanceof \WC_Product ? $product->get_name() : '',

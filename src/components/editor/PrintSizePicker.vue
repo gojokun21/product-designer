@@ -5,7 +5,8 @@ import { sizeAmount, formatPrice } from '../../composables/usePrintPrice.js';
 /**
  * Print size of the side being edited: [Mic | Mediu | Mare], each with what it
  * adds to the price right now — the back counts as a second print once the
- * front has a design (see usePrintPrice.js). Lives in the stage dock.
+ * front has a design (see usePrintPrice.js). The active one follows the design;
+ * picking another scales the design to it. Lives in the stage dock.
  */
 const fabric = inject('pdFabric');
 const config = inject('pdConfig');
@@ -37,6 +38,8 @@ const options = computed(() => {
       label: size.label || key,
       dims: cm(size.w) + ' × ' + cm(size.h) + ' ' + (i18n.value.unitCm || 'cm'),
       price: amount > 0 ? '+' + formatPrice(amount, ps.currency) : i18n.value.printIncluded || 'inclus',
+      // A wide text never gets as tall as the largest print.
+      disabled: key !== current.value && fabric.state.reachable[side.value][key] === false,
     };
   });
 });
@@ -52,7 +55,7 @@ function pick(key) {
 </script>
 
 <template>
-  <!-- One size leaves nothing to choose; the frame chip still names it. -->
+  <!-- One size leaves nothing to choose. -->
   <div v-if="options.length > 1" class="pd-size-picker" role="radiogroup" :aria-label="ariaLabel">
     <button
       v-for="o in options"
@@ -62,7 +65,8 @@ function pick(key) {
       :class="{ 'is-active': o.key === current }"
       role="radio"
       :aria-checked="o.key === current ? 'true' : 'false'"
-      :title="o.label + ' · ' + o.dims"
+      :title="o.label + ' · max ' + o.dims"
+      :disabled="o.disabled"
       @click="pick(o.key)"
     >
       <span class="pd-size-opt__name">{{ o.label }}</span>

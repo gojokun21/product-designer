@@ -792,7 +792,7 @@ msgid "Mărimea imprimeului din design nu mai este disponibilă. Deschide editor
 msgstr ""
 
 #: includes/admin/class-product-metabox.php
-msgid "Lățimea reală a zonei imprimabile de mai sus, în cm (ex. 28 pe tricou). Din ea se calculează cadrele. Goală = fără mărimi: cadrul e toată zona."
+msgid "Lățimea reală a zonei imprimabile pe mărimea M, în cm (ex. 28 pe tricou)."
 msgstr ""
 
 #. translators: %s: currency symbol
@@ -814,5 +814,15 @@ msgid "Implicit spate"
 msgstr ""
 
 #: includes/admin/class-product-metabox.php
-msgid "Clientul alege mărimea separat pentru față și pentru spate, în editor. Prețul variației include un imprimeu; „Preț\" e cât adaugă mărimea când e singurul imprimeu (sau pe față), iar „Spate, a doua imprimare\" e cât adaugă pe spate când există design și pe față. Un rând fără lățime și înălțime nu e oferit."
+msgid "Mărimea imprimeului se calculează din design, separat pe față și pe spate. Prețul variației include un imprimeu; „Preț\" e cât adaugă mărimea când e singurul imprimeu (sau pe față), iar „Spate, a doua imprimare\" e cât adaugă pe spate când există design și pe față. Un rând fără lățime și înălțime nu e oferit."
+msgstr ""
+
+#: includes/frontend/class-frontend.php
+msgid "Zona de imprimare"
+msgstr ""
+
+#. translators: %s: garment size (M, XL)
+#: includes/frontend/class-frontend.php
+#, php-format
+msgid "Mărime %s"
 msgstr ""

@@ -167,7 +167,7 @@ final class Cart {
         // no longer skips the back's price.
         $json  = $this->storage->get_design_json( $design_id );
         $urls  = $this->storage->preview_urls( $design_id );
-        $price = $this->storage->print_price( $product_id, is_array( $json ) ? Design_Storage::design_side_sizes( $json ) : [] );
+        $price = $this->storage->print_price( $product_id, is_array( $json ) ? Design_Storage::design_side_sizes( $json ) : [], $json['print']['frames'] ?? [] );
 
         $cart_item_data['pd_design'] = [
             'design_id'        => $design_id,

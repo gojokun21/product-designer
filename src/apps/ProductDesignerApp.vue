@@ -30,6 +30,7 @@ function applyVariationMockup(variation) {
   const front = (entry && entry.mockup_front_url) || def.front;
   const back = (entry && entry.mockup_back_url) || def.back;
   editorStore.swapMockups(front, back);
+  editorStore.setGarment(entry && entry.garment);
 }
 
 function onOpenClick(e) {
@@ -82,6 +83,7 @@ onMounted(() => {
       onVariationReset: () => {
         const def = defaultMockups();
         editorStore.swapMockups(def.front, def.back);
+        editorStore.setGarment(null);
       },
       onClear: () => editorStore.clearSaved(),
     },

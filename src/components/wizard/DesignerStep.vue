@@ -23,7 +23,7 @@ const active = computed(() => wizard.step === 3);
 provide('pdPickColor', (o) => wizard.chooseColorByMockup(o.front_url));
 
 // Back from the options with another variation of the same product: keep the
-// design (and the print size picked per side), switch the mockup.
+// design, switch the mockup and the garment size.
 watch(
   () => wizard.designerConfig,
   (cfg, prev) => {
@@ -31,6 +31,7 @@ watch(
       return;
     }
     shellRef.value.fabric.swapMockups(cfg.product.mockup_front_url, cfg.product.mockup_back_url);
+    shellRef.value.fabric.setGarment(cfg.product.garment);
   }
 );
 

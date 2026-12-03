@@ -120,8 +120,14 @@ Cart items get a `unique_key` (md5 of design_id) so two of the same product with
 
 ## Print sizes (mărimi de imprimeu)
 
-The customer picks a print size **per side** in the editor (`PrintSizePicker.vue` in the stage dock). A small chest logo on the front and a large back print is the common order. The size is not a variation attribute (it was `pa_marime-imprimeu` until 2026-11).
+The print size (Mic / Mediu / Mare) **follows the design**, per side: it is the smallest one the design fits in, upright or turned on its side. Picking a size in the stage dock (`PrintSizePicker.vue`) scales the design to it. The size is not a variation attribute (it was `pa_marime-imprimeu` until 2026-11).
 
+- **One zone at real scale.** The editor shows one printable zone per side, as big as the largest print (28 × 40 cm).
+  - `_pd_print_area` is measured on garment size M and `zone_width_cm` is its width.
+  - For another size `useFabric.js` scales it by chest width (`Core\Garment_Sizes`, read from the ACF size chart), so the same print looks smaller on a 3XL than on an XS. A design keeps its cm when the customer changes the size.
+  - A zone shorter than the largest print ends at something on the garment (the hoodie pocket) and never grows past it.
+- **Mockups** of T-shirts, hoodies and pullovers are drawn at 12.5 px/cm with the size chart's proportions for M, 100 cm across. A new colour needs the same framing, or the zone and the cm are wrong. The originals are in `assets/mockups/`.
+- **The size rule** lives in `printSizeFor()` (`useFabric.js`) and `Design_Storage::print_size_for()`. **Change both together.**
 - **Product meta** `_pd_print_sizes`: `{ zone_width_cm, default: {front, back}, sizes: { mic|mediu|mare: {w, h, anchor, price, back_price} } }`.
   - The keys are fixed (`Design_Storage::PRINT_SIZE_KEYS`) and labelled through gettext (`print_size_label()`).
   - `sanitize_print_sizes()` also reads schema 1 (it has an `attribute` key, `second_side_price`, and slugs like `imprimeu-mic`).
@@ -131,7 +137,7 @@ The customer picks a print size **per side** in the editor (`PrintSizePicker.vue
   - A design on both sides adds the front size's `price` plus the back size's `back_price`, because the back is a second print.
   - The rule lives in `Design_Storage::print_price()`. `src/composables/usePrintPrice.js` mirrors it for the live numbers. **Change both together.**
 - **Server trust.** The cart never trusts posted URLs or sizes.
-  - The saved JSON holds `print.frames[side].size`. `persist_submission()` keeps only sides that have objects *and* a preview.
+  - The saved JSON holds `print.frames[side]` with the printed cm and the `size` they fall in, worked out on save by the server. `persist_submission()` keeps only sides that have objects *and* a preview.
   - `Cart::capture_design()` prices the line from that JSON (`design_side_sizes()` → `print_price()`) and takes the preview URLs from disk (`preview_urls()`).
   - The cart item carries `pd_design.print` (per side: size, label, cm, amount) and `extra_price`, which `apply_extra_price()` adds via `set_price()`.
 - **Old designs.** Older designs have one top-level `print.size` for both sides. `design_side_sizes()` falls back to it, so old orders still display.

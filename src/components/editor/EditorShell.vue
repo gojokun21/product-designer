@@ -88,6 +88,7 @@ function tryBoot() {
       };
     }
     fabric.boot(cfg);
+    fabric.setGarment(editorStore.currentGarment || props.config.product.garment);
   } else {
     editorStore.applyCurrentMockups();
     fabric.aggressiveRefit();
@@ -148,8 +149,13 @@ async function save() {
     fabric.say(i18n.value.empty || 'Adaugă cel puțin un element în design.');
     return null;
   }
-  // Every side starts at a default print size, so `s.print` always carries one
-  // per designed side; the server re-checks and prices it.
+  // A design dragged completely off the zone has nothing to print.
+  const lost = s.print && ['front', 'back'].find((side) => s.design[side] && !s.print.frames[side]);
+  if (lost) {
+    fabric.setActiveSide(lost);
+    fabric.say(i18n.value.outOfBounds || 'O parte din design iese din zona imprimabilă și nu va fi imprimată.');
+    return null;
+  }
   fabric.say(i18n.value.saving || 'Se salvează...');
   try {
     const payload = {

@@ -168,9 +168,9 @@ final class Product_Metabox {
 
     /**
      * Print sizes section: the real width of the printable area and, per size
-     * (Mic / Mediu / Mare), the frame in cm, where it sits, what it adds to the
-     * price and which size each side starts at. The customer picks a size per
-     * side in the editor; see Design_Storage::print_price() for the price rule.
+     * (Mic / Mediu / Mare), the largest design in cm, where it starts, what it
+     * adds to the price and which size each side starts at. A side's size follows
+     * its design; see Design_Storage::print_price() for the price rule.
      */
     private function render_print_sizes_section( int $product_id, Design_Storage $storage ) : void {
         $config   = $storage->get_print_sizes( $product_id );
@@ -188,7 +188,7 @@ final class Product_Metabox {
             <p class="form-field">
                 <label for="pd_print_zone_width"><?php esc_html_e( 'Mărimi de imprimeu', 'product-designer' ); ?></label>
                 <input type="number" step="0.1" min="0" id="pd_print_zone_width" name="pd_print_sizes[zone_width_cm]" value="<?php echo esc_attr( $config['zone_width_cm'] ? (string) $config['zone_width_cm'] : '' ); ?>" style="width:90px;" />
-                <span class="description"><?php esc_html_e( 'Lățimea reală a zonei imprimabile de mai sus, în cm (ex. 28 pe tricou). Din ea se calculează cadrele. Goală = fără mărimi: cadrul e toată zona.', 'product-designer' ); ?></span>
+                <span class="description"><?php esc_html_e( 'Lățimea reală a zonei imprimabile pe mărimea M, în cm (ex. 28 pe tricou).', 'product-designer' ); ?></span>
             </p>
 
             <div class="pd-print-sizes">
@@ -238,7 +238,7 @@ final class Product_Metabox {
             </div>
 
             <p class="description" style="padding:0 12px;">
-                <?php esc_html_e( 'Clientul alege mărimea separat pentru față și pentru spate, în editor. Prețul variației include un imprimeu; „Preț" e cât adaugă mărimea când e singurul imprimeu (sau pe față), iar „Spate, a doua imprimare" e cât adaugă pe spate când există design și pe față. Un rând fără lățime și înălțime nu e oferit.', 'product-designer' ); ?>
+                <?php esc_html_e( 'Mărimea imprimeului se calculează din design, separat pe față și pe spate. Prețul variației include un imprimeu; „Preț" e cât adaugă mărimea când e singurul imprimeu (sau pe față), iar „Spate, a doua imprimare" e cât adaugă pe spate când există design și pe față. Un rând fără lățime și înălțime nu e oferit.', 'product-designer' ); ?>
             </p>
         </div>
         <?php

@@ -8,6 +8,7 @@
 namespace ProductDesigner\Frontend;
 
 use ProductDesigner\Core\Design_Storage;
+use ProductDesigner\Core\Garment_Sizes;
 use ProductDesigner\Core\I18n_Polylang;
 use ProductDesigner\Core\Validator;
 use ProductDesigner\Core\Vite;
@@ -65,6 +66,7 @@ final class Frontend {
                 $variation_mockups[ (string) (int) $variation_id ] = [
                     'mockup_front_url' => $vc['mockup_front_url'],
                     'mockup_back_url'  => $vc['mockup_back_url'],
+                    'garment'          => Garment_Sizes::for_variation( $vc['garment_type'], (int) $variation_id ),
                 ];
             }
         }
@@ -131,9 +133,9 @@ final class Frontend {
      */
     public static function print_strings() : array {
         return [
-            'outOfFrame'    => __( 'O parte din design iese din cadrul imprimeului și nu va fi imprimată. Micșorează-l sau alege un imprimeu mai mare.', 'product-designer' ),
-            'fittedToFrame' => __( 'Designul a fost micșorat ca să încapă în cadrul imprimeului ales.', 'product-designer' ),
-            'moveFrame'     => __( 'Trage cadrul unde vrei să fie imprimeul', 'product-designer' ),
+            'printZone'     => __( 'Zona de imprimare', 'product-designer' ),
+            /* translators: %s: garment size (M, XL) */
+            'garmentSize'   => __( 'Mărime %s', 'product-designer' ),
             'unitCm'        => _x( 'cm', 'centimetri', 'product-designer' ),
             'printSize'     => __( 'Mărime imprimeu', 'product-designer' ),
             /* translators: a print size that adds nothing to the price */

@@ -33,9 +33,9 @@ final class Design_Storage {
     public const META_PRINT_AREA         = '_pd_print_area';
 
     // Print sizes (mărimi de imprimeu): the physical width of the printable area
-    // above and, per size, the frame in cm, its placement and its price. The
-    // customer picks a size per side in the editor; see print_price() for the
-    // pricing rule. Schema 1 (before 2026-11) tied one size to a variation
+    // above and, per size, the largest design in cm, where it starts and its
+    // price. The size of a side follows its design (print_size_for()); see
+    // print_price() for the pricing rule. Schema 1 (before 2026-11) tied one size to a variation
     // attribute — Print_Sizes_Migration converts it.
     public const META_PRINT_SIZES        = '_pd_print_sizes';
 
@@ -100,8 +100,8 @@ final class Design_Storage {
     /**
      * Preset printable areas per garment type. Values are FRACTIONS (0..1) of the
      * mockup image, measured on the shop's standard mockups so the area matches
-     * the largest real print: 28 × 40 cm on apparel (less on the hoodie front,
-     * above the pocket), 11 × 6 cm on the cap. The admin fine-tunes them visually
+     * the largest real print: 28 × 40 cm on an M-size garment (less on the hoodie
+     * front, above the pocket), 11 × 6 cm on the cap. The admin fine-tunes them visually
      * on the real mockup afterwards.
      *
      * @return array<string,array{label:string,front:?array,back:?array}>
@@ -110,18 +110,18 @@ final class Design_Storage {
         return [
             'tricou'  => [
                 'label' => __( 'Tricou', 'product-designer' ),
-                'front' => [ 'x' => 0.356, 'y' => 0.19, 'w' => 0.288, 'h' => 0.412 ],
-                'back'  => [ 'x' => 0.361, 'y' => 0.17, 'w' => 0.278, 'h' => 0.398 ],
+                'front' => [ 'x' => 0.36, 'y' => 0.2279, 'w' => 0.28, 'h' => 0.5208 ],
+                'back'  => [ 'x' => 0.36, 'y' => 0.1432, 'w' => 0.28, 'h' => 0.5208 ],
             ],
             'hanorac' => [
                 'label' => __( 'Hanorac', 'product-designer' ),
-                'front' => [ 'x' => 0.359, 'y' => 0.24, 'w' => 0.266, 'h' => 0.31 ],
-                'back'  => [ 'x' => 0.364, 'y' => 0.27, 'w' => 0.267, 'h' => 0.381 ],
+                'front' => [ 'x' => 0.36, 'y' => 0.2579, 'w' => 0.28, 'h' => 0.3187 ],
+                'back'  => [ 'x' => 0.36, 'y' => 0.3142, 'w' => 0.28, 'h' => 0.4505 ],
             ],
             'pulover' => [
                 'label' => __( 'Pulover', 'product-designer' ),
-                'front' => [ 'x' => 0.373, 'y' => 0.17, 'w' => 0.238, 'h' => 0.425 ],
-                'back'  => [ 'x' => 0.38, 'y' => 0.17, 'w' => 0.238, 'h' => 0.425 ],
+                'front' => [ 'x' => 0.36, 'y' => 0.1888, 'w' => 0.28, 'h' => 0.5208 ],
+                'back'  => [ 'x' => 0.36, 'y' => 0.1367, 'w' => 0.28, 'h' => 0.5208 ],
             ],
             'chipiu'  => [
                 'label' => __( 'Chipiu', 'product-designer' ),
@@ -167,7 +167,7 @@ final class Design_Storage {
      * Clean a raw print-size config. Returns the "off" shape (no sizes) unless
      * the area width and at least one size are usable.
      *
-     * Per size: the frame in cm, its anchor, `price` (what the size adds when it
+     * Per size: the largest design in cm, its anchor, `price` (what the size adds when it
      * is the only print, or the front of a two-sided design) and `back_price`
      * (what it adds on the back of a two-sided design). A schema-1 config (it
      * has an `attribute` key) is read with `second_side_price` as `back_price`
@@ -255,6 +255,21 @@ final class Design_Storage {
     }
 
     /**
+     * The smallest print size a design of w × h cm fits in, upright or turned on
+     * its side. The editor shows the same one (`printSizeFor()` in
+     * `src/composables/useFabric.js`) — keep them in step.
+     */
+    public function print_size_for( int $product_id, float $w, float $h ) : string {
+        $sizes = $this->get_print_sizes( $product_id )['sizes'];
+        foreach ( $sizes as $key => $size ) {
+            if ( ( $w <= $size['w'] && $h <= $size['h'] ) || ( $w <= $size['h'] && $h <= $size['w'] ) ) {
+                return $key;
+            }
+        }
+        return (string) array_key_last( $sizes );
+    }
+
+    /**
      * Print sizes for the editor, with labels in the current language and the
      * prices already formatted.
      *
@@ -308,9 +323,10 @@ final class Design_Storage {
      *
      * @param array<string,string> $sizes side => size key, for every printed side
      *                                    ('' when the product has no print sizes).
+     * @param array                $frames The design's `print.frames`, for the printed cm.
      * @return array{extra:float,sides:array<string,array{size:string,label:string,w:float,h:float,amount:float}>}
      */
-    public function print_price( int $product_id, array $sizes ) : array {
+    public function print_price( int $product_id, array $sizes, array $frames = [] ) : array {
         $config = $this->get_print_sizes( $product_id );
         $both   = isset( $sizes['front'], $sizes['back'] );
         $out    = [ 'extra' => 0.0, 'sides' => [] ];
@@ -328,8 +344,8 @@ final class Design_Storage {
             $out['sides'][ $side ] = [
                 'size'   => $key,
                 'label'  => self::print_size_label( $key ),
-                'w'      => $size['w'],
-                'h'      => $size['h'],
+                'w'      => (float) ( $frames[ $side ]['w_cm'] ?? $size['w'] ),
+                'h'      => (float) ( $frames[ $side ]['h_cm'] ?? $size['h'] ),
                 'amount' => $amount,
             ];
             $out['extra'] += $amount;
@@ -375,8 +391,8 @@ final class Design_Storage {
 
     /**
      * Clean the print details the editor sends along with a design: per printed
-     * side, the frame (fractions of the mockup), its print size and its size in
-     * cm. Kept in the design JSON so production knows where and how big to print,
+     * side, where it is (fractions of the mockup), how big in cm and the print
+     * size that makes it. Kept in the design JSON so production knows where and how big to print,
      * and so the cart can price the design without trusting the browser.
      *
      * @param mixed    $raw   `{ frames: { front: {x,y,w,h,w_cm,h_cm,size}, back: {...} } }`.
@@ -401,14 +417,15 @@ final class Design_Storage {
             if ( ! $rect || ! $size ) {
                 return null;
             }
-            // The frame never exceeds its size; a smaller value means the area
-            // itself was narrower (the cap).
             $w_cm = round( (float) ( $frame['w_cm'] ?? 0 ), 1 );
             $h_cm = round( (float) ( $frame['h_cm'] ?? 0 ), 1 );
+            if ( $w_cm > 0 && $h_cm > 0 ) {
+                $size = $this->print_size_of( $product_id, $this->print_size_for( $product_id, $w_cm, $h_cm ) );
+            }
             $frames[ $side ] = $rect + [
                 'size'   => $size['slug'],
-                'w_cm'   => $w_cm > 0 ? min( $w_cm, $size['w'] ) : $size['w'],
-                'h_cm'   => $h_cm > 0 ? min( $h_cm, $size['h'] ) : $size['h'],
+                'w_cm'   => $w_cm > 0 ? $w_cm : $size['w'],
+                'h_cm'   => $h_cm > 0 ? $h_cm : $size['h'],
                 'anchor' => $size['anchor'],
             ];
         }

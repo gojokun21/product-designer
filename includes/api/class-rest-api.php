@@ -119,7 +119,7 @@ final class Rest_Api {
         }
 
         // A product with print sizes needs a size for every printed side: the
-        // frame follows it and the cart prices the design by it.
+        // cart prices the design by it.
         $sides = $this->storage->printed_sides( $check['design'], $check['preview'] );
         $print = null;
         if ( $sides && $this->storage->get_print_sizes( $product_id )['sizes'] ) {
@@ -138,7 +138,7 @@ final class Rest_Api {
 
         // Same numbers the cart will charge: computed here from the saved JSON,
         // shown on the product page right away.
-        $price = $this->storage->print_price( $product_id, $persisted['sides'] );
+        $price = $this->storage->print_price( $product_id, $persisted['sides'], $print['frames'] ?? [] );
 
         // Stochează designul în WC Session keyed by product_id.
         // Asta face fluxul cart→order robust indiferent de cum face tema

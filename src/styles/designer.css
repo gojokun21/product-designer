@@ -717,7 +717,7 @@ form.pd-needs-design .single_add_to_cart_button { opacity: .5; }
 }
 .pd-print-info__frame,
 .pd-print-info__extra,
-.pd-print-info__move {
+.pd-print-info__garment {
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -734,7 +734,7 @@ form.pd-needs-design .single_add_to_cart_button { opacity: .5; }
     text-align: center;
 }
 .pd-print-info__frame { font-weight: 600; color: var(--pd-text); }
-/* Pătrățelul punctat = cadrul albastru de pe produs. */
+/* Pătrățelul punctat = zona punctată de pe produs. */
 .pd-print-info__glyph {
     flex: none;
     width: 10px;
@@ -883,7 +883,8 @@ form.pd-needs-design .single_add_to_cart_button { opacity: .5; }
 }
 .pd-size-opt__name { font-size: 13px; font-weight: 500; }
 .pd-size-opt__price { font-size: 10.5px; font-weight: 500; color: var(--pd-text-muted); }
-.pd-size-opt:hover:not(.is-active) { background: var(--pd-hover); color: var(--pd-text); }
+.pd-size-opt:hover:not(.is-active):not([disabled]) { background: var(--pd-hover); color: var(--pd-text); }
+.pd-size-opt[disabled] { opacity: .4; cursor: not-allowed; }
 .pd-size-opt.is-active { background: #ececec; color: var(--pd-text); }
 .pd-size-opt.is-active .pd-size-opt__name { font-weight: 600; }
 .pd-size-opt.is-active .pd-size-opt__price { color: var(--pd-text); }
@@ -1013,7 +1014,7 @@ form.pd-needs-design .single_add_to_cart_button { opacity: .5; }
     .pd-canvas-notes { top: 8px; width: calc(100% - 16px); gap: 6px; }
     .pd-print-info__frame,
     .pd-print-info__extra,
-    .pd-print-info__move { min-height: 26px; padding: 4px 10px; font-size: 11.5px; }
+    .pd-print-info__garment { min-height: 26px; padding: 4px 10px; font-size: 11.5px; }
 
     /* Dock-ul: mărimea imprimeului și culorile (Față / Spate e în bottom-bar). */
     .pd-stage-dock { bottom: 10px; max-width: calc(100% - 20px); }

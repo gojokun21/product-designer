@@ -843,8 +843,13 @@ msgstr "Пожалуйста, персонализируйте товар пер
 msgid "Product Designer necesită WooCommerce activ."
 msgstr ""
 
-msgid "Trage cadrul unde vrei să fie imprimeul"
-msgstr "Перетащите рамку туда, где должен быть принт"
+msgid "Zona de imprimare"
+msgstr "Зона печати"
+
+#. translators: %s: garment size (M, XL)
+#, php-format
+msgid "Mărime %s"
+msgstr "Размер %s"
 
 msgid "Editează designul"
 msgstr "Изменить дизайн"
@@ -854,16 +859,6 @@ msgstr "Создайте свой дизайн, после этого товар
 
 msgid "Design salvat"
 msgstr "Дизайн сохранён"
-
-msgid ""
-"O parte din design iese din cadrul imprimeului și nu va fi imprimată. "
-"Micșorează-l sau alege un imprimeu mai mare."
-msgstr ""
-"Часть дизайна выходит за рамку принта и не будет напечатана. Уменьшите его "
-"или выберите принт побольше."
-
-msgid "Designul a fost micșorat ca să încapă în cadrul imprimeului ales."
-msgstr "Дизайн уменьшен, чтобы поместиться в рамку выбранного принта."
 
 msgctxt "centimetri"
 msgid "cm"
